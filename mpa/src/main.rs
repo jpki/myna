@@ -296,7 +296,8 @@ fn auth(msg: &Value) -> io::Result<()> {
         certificate,
         combination_code: Some(combination_code),
     };
-    send_message(&response)
+    // 証明書や券面情報には個人を特定できる情報が含まれるため、応答の内容はログに残さない
+    send_message_redacted(&response)
 }
 
 fn sign(msg: &Value) -> io::Result<()> {
@@ -339,7 +340,8 @@ fn sign(msg: &Value) -> io::Result<()> {
         certificate,
         combination_code: Some(combination_code),
     };
-    send_message(&response)
+    // 証明書や券面情報には個人を特定できる情報が含まれるため、応答の内容はログに残さない
+    send_message_redacted(&response)
 }
 
 fn text(msg: &Value) -> io::Result<()> {
@@ -349,7 +351,8 @@ fn text(msg: &Value) -> io::Result<()> {
         .as_str()
         .ok_or_else(|| io::Error::other("uuid not found in config"))?;
 
-    let pin = auth_pin(msg);
+    let pin = auth_pin(msg).unwrap_or_default();
+    card::validate_pin(&pin)?;
 
     let mut reader = card::connect()?;
 
@@ -358,7 +361,7 @@ fn text(msg: &Value) -> io::Result<()> {
         .map_err(|e| io::Error::other(format!("failed to select Text AP: {}", e)))?;
 
     let attrs = text
-        .attrs(pin.as_deref().unwrap_or(""))
+        .attrs(&pin)
         .map_err(|e| io::Error::other(format!("failed to read attrs: {}", e)))?;
 
     let combination_code = read_combination_code(&mut reader, uuid)?;
@@ -373,7 +376,8 @@ fn text(msg: &Value) -> io::Result<()> {
         birthday: utils::hex_encode(attrs.birth.as_bytes()),
         combination_code: Some(combination_code),
     };
-    send_message(&response)
+    // 証明書や券面情報には個人を特定できる情報が含まれるため、応答の内容はログに残さない
+    send_message_redacted(&response)
 }
 
 /// 受信したメッセージを処理する。戻り値がfalseの場合はループを終了する。

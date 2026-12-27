@@ -16,7 +16,7 @@ myna - マイナンバーカード・ユーティリティ
 
 ### サブプロジェクト
 
-- [MPA for Linux](./mpa): Linuxでマイナポータルにログインするためのブラウザ拡張
+- [MPA for Linux](./mpa): Linuxでマイナポータル、e-Tax、eLTAXを利用するためのブラウザ拡張
 - [Myna FIDO](./fido): マイナンバーカードをFIDO2キーにする試み
 
 ## 動作プラットホーム

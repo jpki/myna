@@ -44,18 +44,32 @@ pub(crate) fn decode_digest(digest_b64: &str) -> io::Result<Vec<u8>> {
         .map_err(|e| io::Error::other(format!("failed to decode digest: {}", e)))
 }
 
+/// 4桁の暗証番号(利用者証明用、券面入力補助用)の形式を検査する
+pub(crate) fn validate_pin(pin: &str) -> io::Result<()> {
+    utils::validate_4digit_pin(pin).map_err(|e| io::Error::other(e.to_string()))
+}
+
+/// 鍵に対応する暗証番号の形式を検査する。
+/// 形式が不正な値をカードに送ると試行回数を消費するため、照合の前に確認する。
+fn validate_key_pin(key_type: &KeyType, pin: &str) -> io::Result<()> {
+    match key_type {
+        KeyType::Auth => validate_pin(pin),
+        // 署名用パスワードは大文字に変換して照合されるため、小文字の入力も受け付ける
+        KeyType::Sign => utils::validate_jpki_sign_password(&pin.to_uppercase())
+            .map_err(|e| io::Error::other(e.to_string())),
+    }
+}
+
 /// 暗証番号を照合し、ダイジェストに順に署名して、鍵に対応する証明書を返す。
 ///
-/// 暗証番号が空の場合はカードに送らない。1件でも署名に失敗したら全体を失敗とする。
+/// 暗証番号の形式が不正な場合はカードに送らない。1件でも署名に失敗したら全体を失敗とする。
 pub(crate) fn jpki_sign(
     reader: &mut MynaReader,
     key_type: &KeyType,
     pin: &str,
     digests: &[Vec<u8>],
 ) -> io::Result<JpkiSignature> {
-    if pin.is_empty() {
-        return Err(io::Error::other("pin is required"));
-    }
+    validate_key_pin(key_type, pin)?;
     let cert_type = match key_type {
         KeyType::Auth => CertType::Auth,
         KeyType::Sign => CertType::Sign,
@@ -239,6 +253,45 @@ mod dummy_tests {
         // カードに照合を送っていないので、残り回数は減っていない
         let mut jpki = reader.jpki_ap().unwrap();
         assert_eq!(jpki.read_pin(&KeyType::Auth).unwrap(), 3);
+    }
+
+    #[test]
+    fn test_jpki_sign_rejects_malformed_pin_without_using_a_try() {
+        // 利用者証明用: 桁数違い、数字以外、署名用パスワードの誤入力
+        let mut reader = testing::reader(Key::Auth);
+        for pin in ["123", "12345", "12a4", "１２３４", testing::SIGN_PIN] {
+            let result = jpki_sign(&mut reader, &KeyType::Auth, pin, &[testing::digest_info(1)]);
+            assert!(result.is_err(), "pin {:?}", pin);
+        }
+        let mut jpki = reader.jpki_ap().unwrap();
+        assert_eq!(jpki.read_pin(&KeyType::Auth).unwrap(), 3);
+
+        // 署名用: 短すぎ、長すぎ、記号、4桁の暗証番号の誤入力
+        let mut reader = testing::reader(Key::Sign);
+        for pin in [
+            "",
+            "ABC12",
+            "ABCDEFGH123456789",
+            "PASS-WORD",
+            testing::AUTH_PIN,
+        ] {
+            let result = jpki_sign(&mut reader, &KeyType::Sign, pin, &[testing::digest_info(1)]);
+            assert!(result.is_err(), "pin {:?}", pin);
+        }
+        let mut jpki = reader.jpki_ap().unwrap();
+        assert_eq!(jpki.read_pin(&KeyType::Sign).unwrap(), 5);
+    }
+
+    #[test]
+    fn test_jpki_sign_accepts_lowercase_sign_password() {
+        let mut reader = testing::reader(Key::Sign);
+        let result = jpki_sign(
+            &mut reader,
+            &KeyType::Sign,
+            "signature",
+            &[testing::digest_info(1)],
+        );
+        assert!(result.is_ok());
     }
 
     #[test]

@@ -1,13 +1,13 @@
 # MPA for Linux
 
-Linuxでマイナポータルにログインするためのブラウザ拡張およびNativeMessagingホストアプリケーションです。
+Linuxでマイナポータルやe-Tax、eLTAXをマイナンバーカードで利用するためのブラウザ拡張およびNativeMessagingホストアプリケーションです。
 
 下記のサイト&ログイン方式を確認しています。
 - マイナポータルでICカードリーダライタを使ってログイン
 - マイナポータルでパスポート申請(券面入力補助・JPKIデジタル署名)
 - e-taxでマイナンバーカードをICカードリーダーで読み取りでログイン
-- eLTAX PCdesk(WEB版)でマイナンバーカードを利用してログイン(動作確認中)
-- eLTAX PCdesk(WEB版)で申告・届出データに電子署名(動作確認中)
+- eLTAX PCdesk(WEB版)でマイナンバーカードを利用してログイン
+- eLTAX PCdesk(WEB版)で申請・届出データに電子署名
 
 ## 概要
 
@@ -24,7 +24,7 @@ navigator.userAgentなどを見て弾かれてしまいます。
 ### 対応ブラウザ
 
 - Chrome
-- Firefox(動作確認中)
+- Firefox(動作確認中。eLTAXは検証中)
 
 TODO: 仕組みの説明
 TODO: パーミンションの説明
@@ -79,6 +79,7 @@ ChromeのProfileを指定する場合
 https://www.portal.eltax.lta.go.jp/apa/web/webindexb
 
 公式の「eLTAX PCdesk(WEB版) 拡張機能」と署名用プラグインの代わりに動作します。
+Chromeで動作を確認しています。Firefoxは検証中です。
 公式の拡張機能は無効にしてください。
 
 ### ログイン

@@ -211,8 +211,13 @@ async function handleEltaxLaunch(request, sender, callback) {
 
   // pinは最上位に置く(ホストアプリケーションがログから除く対象)
   sendNative({ app: "eltax", pin: pin, request: request }, (response) => {
-    // 通信エラーはsendNativeがダイアログで表示済み
-    callback(response != null ? response : { mode: mode, result: "1" });
+    if (response != null && response.result === "0") {
+      callback(response);
+      return;
+    }
+    // エラーの内容はsendNativeがダイアログで表示済み。
+    // ページは result しか使わないため、ホストのエラー文は渡さない。
+    callback({ mode: mode, result: "1" });
   });
 }
 
