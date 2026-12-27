@@ -60,11 +60,23 @@ ChromeのProfileを指定する場合
 - 拡張機能のメニューから`MPA for Linux`を開く
 - 動作確認ボタンを押してエラーが出なければOK
 
-### Firefox(一時的)
-- `about:debugging`の`このFirefox`を開く
-- `一時的なアドオンを読み込む`で`./mpa/extension/manifest.json`を読み込む
+### Firefox
+
+リリースに同梱している署名済みの`mpa-extension-vX.Y.Z.xpi`をインストールします。
+Firefox 128以降が必要です。
+
+- `about:addons`を開く
+- 歯車メニューの`ファイルからアドオンをインストール`で`mpa-extension-vX.Y.Z.xpi`を選択する
+- 確認画面で`追加`を押す
 - 拡張機能のメニューから`MPA for Linux`を開く
 - 動作確認ボタンを押してエラーが出なければOK
+
+#### 開発時(一時的な読み込み)
+
+ソースコードから読み込む場合の手順です。Firefoxを終了すると削除されます。
+
+- `about:debugging`の`このFirefox`を開く
+- `一時的なアドオンを読み込む`で`./mpa/extension/manifest.json`を読み込む
 
 ## ログイン
 
