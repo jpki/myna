@@ -1,6 +1,6 @@
-use jiff::ZonedDateTime;
 use ed25519_dalek::{Signer, SigningKey};
 use fern::Dispatch;
+use jiff::ZonedDateTime;
 use log::{LevelFilter, info};
 use myna::jpki::KeyType;
 use myna::reader::MynaReader;
