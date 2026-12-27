@@ -487,7 +487,7 @@ dependencies = [
 
 [[package]]
 name = "mpa"
-version = "24.0.3"
+version = "24.0.4"
 dependencies = [
  "der",
  "fern",
