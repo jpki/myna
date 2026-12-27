@@ -25,8 +25,20 @@
       "matches": [
         "https://*.go.jp/*"
       ],
+      "exclude_matches": [
+        "https://www.portal.eltax.lta.go.jp/*",
+        "https://auth.portal.eltax.lta.go.jp/*"
+      ],
       "run_at": "document_end",
       "js": ["content.js"]
+    },
+    {
+      "matches": [
+        "https://www.portal.eltax.lta.go.jp/*",
+        "https://auth.portal.eltax.lta.go.jp/*"
+      ],
+      "run_at": "document_end",
+      "js": ["content-eltax.js"]
     }
   ],
   "background": {

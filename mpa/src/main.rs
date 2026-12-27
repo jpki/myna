@@ -1,14 +1,14 @@
-use der::Encode;
 use log::{LevelFilter, info};
-use myna::jpki::{CertType, KeyType};
-use myna::reader::MynaReader;
+use myna::jpki::KeyType;
 use myna::utils;
 use serde::Serialize;
 use serde_json::Value;
 use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
 
+mod card;
 mod check;
+mod eltax;
 
 /// Native Messagingで受け付けるメッセージの最大長
 const MAX_MESSAGE_LEN: usize = 64 * 1024 * 1024;
@@ -195,6 +195,41 @@ pub(crate) fn send_message<T: Serialize>(msg: &T) -> io::Result<()> {
     Ok(())
 }
 
+/// 応答の内容をログに残さずに送信する。
+/// 証明書など個人を特定できる情報を含む応答に使う。ログには項目名と長さだけを記録する。
+pub(crate) fn send_message_redacted<T: Serialize>(msg: &T) -> io::Result<()> {
+    let value = serde_json::to_value(msg)?;
+    let data = serde_json::to_vec(&value)?;
+
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(&(data.len() as u32).to_le_bytes())?;
+    stdout.write_all(&data)?;
+    stdout.flush()?;
+
+    info!("send: {} ({} bytes)", summarize(&value), data.len());
+    Ok(())
+}
+
+/// 値を伏せた要約を作る。文字列は長さ、配列は要素ごとの要約にする。
+fn summarize(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let items: Vec<String> = map
+                .iter()
+                .map(|(k, v)| format!("{}={}", k, summarize(v)))
+                .collect();
+            format!("{{{}}}", items.join(", "))
+        }
+        Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(summarize).collect();
+            format!("[{}]", items.join(", "))
+        }
+        Value::String(s) if s.len() <= 2 => format!("{:?}", s),
+        Value::String(s) => format!("<{} chars>", s.len()),
+        other => other.to_string(),
+    }
+}
+
 fn send_error(message: String) -> io::Result<()> {
     log::error!("{}", message);
     send_message(&ErrorResponse {
@@ -203,7 +238,7 @@ fn send_error(message: String) -> io::Result<()> {
     })
 }
 
-fn auth_pin(msg: &Value) -> Option<String> {
+pub(crate) fn auth_pin(msg: &Value) -> Option<String> {
     let env_pin = std::env::var("MPA_PIN").ok();
     msg.get("pin")
         .and_then(|v| v.as_str())
@@ -211,58 +246,47 @@ fn auth_pin(msg: &Value) -> Option<String> {
         .or_else(|| env_pin.clone())
 }
 
+/// マイナポータルの要求であることを確認する。
+/// eLTAXの要求は service_id を持たないため、誤って届いてもここで拒否される。
+fn check_service_id(msg: &Value) -> io::Result<()> {
+    match msg.get("service_id").and_then(|v| v.as_str()) {
+        Some("01") => Ok(()),
+        _ => Err(io::Error::other("Unsupported service_id")),
+    }
+}
+
+fn read_combination_code(reader: &mut myna::reader::MynaReader, uuid: &str) -> io::Result<String> {
+    let manufacture_number = reader
+        .unknown_ap()
+        .and_then(|mut u| u.read_manufacture())
+        .map_err(|e| io::Error::other(format!("failed to read manufacture number: {}", e)))?;
+    generate_combination_code(&manufacture_number, uuid)
+}
+
 fn auth(msg: &Value) -> io::Result<()> {
+    check_service_id(msg)?;
     let config = load_config()?;
     let uuid = config["uuid"]
         .as_str()
         .ok_or_else(|| io::Error::other("uuid not found in config"))?;
-
-    let service_id = msg.get("service_id").and_then(|v| v.as_str());
-
-    if service_id != Some("01") {
-        return Err(io::Error::other("Unsupported service_id"));
-    }
 
     let digest_b64 = msg
         .get("digest")
         .and_then(|v| v.as_str())
         .ok_or_else(|| io::Error::other("digest is required"))?;
 
-    let pin = auth_pin(msg);
+    let digest = card::decode_digest(digest_b64)?;
+    let pin = auth_pin(msg).unwrap_or_default();
 
-    let mut reader = MynaReader::new()
-        .and_then(|mut r| {
-            r.timeout = Some(std::time::Duration::from_secs(5));
-            r.connect()?;
-            Ok(r)
-        })
-        .map_err(|e| io::Error::other(format!("failed to connect: {}", e)))?;
-    let mut jpki = reader
-        .jpki_ap()
-        .map_err(|e| io::Error::other(format!("failed to select JPKI AP: {}", e)))?;
+    let mut reader = card::connect()?;
+    let mut signed = card::jpki_sign(&mut reader, &KeyType::Auth, &pin, &[digest])?;
+    let signature = signed
+        .signatures
+        .pop()
+        .ok_or_else(|| io::Error::other("no signature"))?;
+    let certificate = signed.certificate;
 
-    let digest = utils::base64_decode(digest_b64)
-        .map_err(|e| io::Error::other(format!("failed to decode digest: {}", e)))?;
-    jpki.verify(&KeyType::Auth, pin.as_deref().unwrap_or(""))
-        .map_err(|e| io::Error::other(e.to_string()))?;
-    let signature = jpki
-        .pkey_sign(&KeyType::Auth, &digest)
-        .map(|sig| utils::base64_encode(&sig))
-        .map_err(|e| io::Error::other(format!("failed to sign digest: {}", e)))?;
-
-    let cert = jpki
-        .cert_read(&CertType::Auth)
-        .map_err(|e| io::Error::other(format!("failed to load certificate: {}", e)))?;
-    let certificate = cert
-        .to_der()
-        .map(|der| utils::base64_encode(der.as_slice()))
-        .map_err(|e| io::Error::other(format!("failed to encode certificate: {}", e)))?;
-
-    let manufacture_number = reader
-        .unknown_ap()
-        .and_then(|mut u| u.read_manufacture())
-        .map_err(|e| io::Error::other(format!("failed to read manufacture number: {}", e)))?;
-    let combination_code = generate_combination_code(&manufacture_number, uuid)?;
+    let combination_code = read_combination_code(&mut reader, uuid)?;
 
     let response = AuthSuccessResponse {
         mode: "01".to_string(),
@@ -276,16 +300,11 @@ fn auth(msg: &Value) -> io::Result<()> {
 }
 
 fn sign(msg: &Value) -> io::Result<()> {
+    check_service_id(msg)?;
     let config = load_config()?;
     let uuid = config["uuid"]
         .as_str()
         .ok_or_else(|| io::Error::other("uuid not found in config"))?;
-
-    let service_id = msg.get("service_id").and_then(|v| v.as_str());
-
-    if service_id != Some("01") {
-        return Err(io::Error::other("Unsupported service_id"));
-    }
 
     let digests_b64: Vec<&str> = match msg.get("digest") {
         Some(Value::Array(arr)) => {
@@ -299,45 +318,18 @@ fn sign(msg: &Value) -> io::Result<()> {
         _ => return Err(io::Error::other("digest is required")),
     };
 
-    let pin = auth_pin(msg);
+    let digests = digests_b64
+        .iter()
+        .map(|digest_b64| card::decode_digest(digest_b64))
+        .collect::<io::Result<Vec<_>>>()?;
+    let pin = auth_pin(msg).unwrap_or_default();
 
-    let mut reader = MynaReader::new()
-        .and_then(|mut r| {
-            r.timeout = Some(std::time::Duration::from_secs(5));
-            r.connect()?;
-            Ok(r)
-        })
-        .map_err(|e| io::Error::other(format!("failed to connect: {}", e)))?;
-    let mut jpki = reader
-        .jpki_ap()
-        .map_err(|e| io::Error::other(format!("failed to select JPKI AP: {}", e)))?;
+    let mut reader = card::connect()?;
+    let signed = card::jpki_sign(&mut reader, &KeyType::Sign, &pin, &digests)?;
+    let signatures = signed.signatures;
+    let certificate = signed.certificate;
 
-    jpki.verify(&KeyType::Sign, pin.as_deref().unwrap_or(""))
-        .map_err(|e| io::Error::other(e.to_string()))?;
-    let mut signatures = Vec::new();
-    for digest_b64 in &digests_b64 {
-        let digest = utils::base64_decode(digest_b64)
-            .map_err(|e| io::Error::other(format!("failed to decode digest: {}", e)))?;
-        let sig = jpki
-            .pkey_sign(&KeyType::Sign, &digest)
-            .map(|sig| utils::base64_encode(&sig))
-            .map_err(|e| io::Error::other(format!("failed to sign digest: {}", e)))?;
-        signatures.push(sig);
-    }
-
-    let cert = jpki
-        .cert_read(&CertType::Sign)
-        .map_err(|e| io::Error::other(format!("failed to load certificate: {}", e)))?;
-    let certificate = cert
-        .to_der()
-        .map(|der| utils::base64_encode(der.as_slice()))
-        .map_err(|e| io::Error::other(format!("failed to encode certificate: {}", e)))?;
-
-    let manufacture_number = reader
-        .unknown_ap()
-        .and_then(|mut u| u.read_manufacture())
-        .map_err(|e| io::Error::other(format!("failed to read manufacture number: {}", e)))?;
-    let combination_code = generate_combination_code(&manufacture_number, uuid)?;
+    let combination_code = read_combination_code(&mut reader, uuid)?;
 
     let response = SignSuccessResponse {
         mode: "02".to_string(),
@@ -351,26 +343,15 @@ fn sign(msg: &Value) -> io::Result<()> {
 }
 
 fn text(msg: &Value) -> io::Result<()> {
+    check_service_id(msg)?;
     let config = load_config()?;
     let uuid = config["uuid"]
         .as_str()
         .ok_or_else(|| io::Error::other("uuid not found in config"))?;
 
-    let service_id = msg.get("service_id").and_then(|v| v.as_str());
-
-    if service_id != Some("01") {
-        return Err(io::Error::other("Unsupported service_id"));
-    }
-
     let pin = auth_pin(msg);
 
-    let mut reader = MynaReader::new()
-        .and_then(|mut r| {
-            r.timeout = Some(std::time::Duration::from_secs(5));
-            r.connect()?;
-            Ok(r)
-        })
-        .map_err(|e| io::Error::other(format!("failed to connect: {}", e)))?;
+    let mut reader = card::connect()?;
 
     let mut text = reader
         .text_ap()
@@ -380,11 +361,7 @@ fn text(msg: &Value) -> io::Result<()> {
         .attrs(pin.as_deref().unwrap_or(""))
         .map_err(|e| io::Error::other(format!("failed to read attrs: {}", e)))?;
 
-    let manufacture_number = reader
-        .unknown_ap()
-        .and_then(|mut u| u.read_manufacture())
-        .map_err(|e| io::Error::other(format!("failed to read manufacture number: {}", e)))?;
-    let combination_code = generate_combination_code(&manufacture_number, uuid)?;
+    let combination_code = read_combination_code(&mut reader, uuid)?;
 
     let response = TextSuccessResponse {
         mode: "04".to_string(),
@@ -400,7 +377,22 @@ fn text(msg: &Value) -> io::Result<()> {
 }
 
 /// 受信したメッセージを処理する。戻り値がfalseの場合はループを終了する。
+///
+/// マイナポータルとeLTAXは `mode` の値が重なるため、先に `app` で振り分ける。
+/// `app` は拡張機能が要求元のホスト名から決める。
 fn handle_message(msg: &Value) -> io::Result<bool> {
+    match msg.get("app") {
+        None => handle_mynaportal(msg),
+        Some(Value::String(app)) if app == "eltax" => {
+            eltax::handle(msg)?;
+            Ok(true)
+        }
+        Some(app) => Err(io::Error::other(format!("Unsupported app {}", app))),
+    }
+}
+
+/// マイナポータル(およびe-Tax)の要求と、拡張機能からの動作確認を処理する
+fn handle_mynaportal(msg: &Value) -> io::Result<bool> {
     let mode = msg.get("mode").and_then(|v| v.as_str());
 
     match mode {
@@ -464,4 +456,79 @@ fn main() -> io::Result<()> {
     }
     info!("exit");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const DIGEST: &str = "MDEwDQYJYIZIAWUDBAIBBQAEICy7hojku7o0Gq1mc7MDzQ5wRb+/RY87bNQaFf8OOAEg";
+
+    // 振り分けを誤った場合に、署名せずエラーになることを確認する。
+    // いずれもカードや設定ファイルに触れる前に拒否される。
+
+    #[test]
+    fn test_eltax_login_without_app_is_rejected() {
+        let msg = json!({"mode": "01", "digest": DIGEST, "language": "ja", "pin": "1234"});
+        let err = handle_message(&msg).unwrap_err();
+        assert_eq!(err.to_string(), "Unsupported service_id");
+    }
+
+    #[test]
+    fn test_eltax_sign_without_app_is_rejected() {
+        let msg = json!({"mode": "07", "ca": "001", "digest": [DIGEST], "pin": "password"});
+        let err = handle_message(&msg).unwrap_err();
+        assert!(err.to_string().starts_with("Unsupported mode"), "{}", err);
+    }
+
+    #[test]
+    fn test_mynaportal_sign_with_eltax_app_is_rejected() {
+        let request = json!({"mode": "02", "service_id": "01", "digest": [DIGEST]});
+        let msg = json!({"app": "eltax", "pin": "password", "request": request});
+        let err = handle_message(&msg).unwrap_err();
+        assert!(
+            err.to_string().starts_with("Unsupported eLTAX mode"),
+            "{}",
+            err
+        );
+    }
+
+    #[test]
+    fn test_unknown_app_is_rejected() {
+        for app in [json!("etax"), json!(""), json!(null), json!(1)] {
+            let msg = json!({"app": app, "mode": "01", "service_id": "01", "digest": DIGEST});
+            let err = handle_message(&msg).unwrap_err();
+            assert!(err.to_string().starts_with("Unsupported app"), "{}", err);
+        }
+    }
+
+    #[test]
+    fn test_eltax_request_is_required() {
+        // eLTAXの要求は request の中に入れる。最上位の mode は見ない。
+        let msg = json!({"app": "eltax", "mode": "01", "digest": DIGEST, "pin": "1234"});
+        let err = handle_message(&msg).unwrap_err();
+        assert_eq!(err.to_string(), "request is required");
+    }
+
+    #[test]
+    fn test_check_service_id() {
+        assert!(check_service_id(&json!({"service_id": "01"})).is_ok());
+        assert!(check_service_id(&json!({"service_id": "02"})).is_err());
+        assert!(check_service_id(&json!({})).is_err());
+    }
+
+    #[test]
+    fn test_summarize_hides_values() {
+        let value = json!({
+            "mode": "07",
+            "result": "0",
+            "signature": ["abcdefgh", "ijkl"],
+            "certificate": "MIIG3TCCBcWg",
+        });
+        assert_eq!(
+            summarize(&value),
+            r#"{certificate=<12 chars>, mode="07", result="0", signature=[<8 chars>, <4 chars>]}"#
+        );
+    }
 }

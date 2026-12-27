@@ -3,28 +3,30 @@ const pinInput = document.getElementById("pin");
 const cancelButton = document.getElementById("cancel");
 
 const params = new URLSearchParams(window.location.search);
-const mode = params.get("mode");
+// 暗証番号の種類。modeの値はサイトごとに意味が違うため、
+// バックグラウンドが種類に変換して渡す。
+const kind = params.get("kind");
 
-const MODES = {
-  "01": {
+const KINDS = {
+  auth: {
     title: "認証用暗証番号入力",
-    lead: "ログインのため、公的個人認証の認証用暗証番号(4桁)を入力してください。",
+    lead: "公的個人認証の利用者証明用電子証明書の暗証番号(4桁)を入力してください。",
     label: "認証用暗証番号(4桁)",
     inputMode: "numeric",
     maxLength: 4,
     pattern: "\\d{4}",
   },
-  "02": {
+  sign: {
     title: "署名用パスワード入力",
-    lead: "署名のため、公的個人認証の署名用パスワード(6〜16文字の英数字)を入力してください。",
+    lead: "公的個人認証の署名用電子証明書のパスワード(6〜16文字の英数字)を入力してください。",
     label: "署名用パスワード",
     inputMode: "text",
     maxLength: 16,
     pattern: "[a-zA-Z0-9]{6,16}",
   },
-  "04": {
+  text: {
     title: "券面入力補助用暗証番号入力",
-    lead: "券面情報取得のため、券面入力補助用暗証番号(4桁)を入力してください。",
+    lead: "券面入力補助用暗証番号(4桁)を入力してください。",
     label: "券面入力補助用暗証番号(4桁)",
     inputMode: "numeric",
     maxLength: 4,
@@ -32,7 +34,11 @@ const MODES = {
   },
 };
 
-const config = MODES[mode];
+const config = KINDS[kind];
+
+// どのサイトの何の操作に暗証番号を使うのかを表示する
+document.getElementById("request-site").textContent = params.get("site") || "不明";
+document.getElementById("request-operation").textContent = params.get("operation") || "不明";
 
 if (config) {
   document.getElementById("dialog-title").textContent = config.title;
@@ -43,7 +49,8 @@ if (config) {
   pinInput.pattern = config.pattern;
 } else {
   document.getElementById("dialog-title").textContent = "非対応";
-  document.getElementById("dialog-lead").textContent = `モード「${mode}」には対応していません。`;
+  document.getElementById("dialog-lead").textContent =
+    `モード「${params.get("mode")}」には対応していません。`;
   form.style.display = "none";
 }
 

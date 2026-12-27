@@ -10,6 +10,26 @@
         min-width: auto;
       }
 
+      .request {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 4px 12px;
+        margin: 0 0 16px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: #f1f5f9;
+        font-size: 13px;
+      }
+
+      .request dt {
+        font-weight: 700;
+      }
+
+      .request dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+
       .actions {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -28,6 +48,12 @@
   <body>
     <main class="app">
       <h1 id="dialog-title"></h1>
+      <dl id="request" class="request">
+        <dt>要求元</dt>
+        <dd id="request-site"></dd>
+        <dt>操作</dt>
+        <dd id="request-operation"></dd>
+      </dl>
       <p id="dialog-lead" class="lead"></p>
       <form id="pin-form">
         <label id="pin-label" for="pin"></label>
